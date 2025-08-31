@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Search</title>
+    <style>
+      body {
+          font-family: Arial, sans-serif;
+          background-color: #f5f5f5;
+      }
+
+      h1 {
+          color: #333;
+          text-align: center;
+          margin-top: 50px;
+      }
+
+      hr {
+          border: none;
+          height: 1px;
+          background-color: #ddd;
+          margin: 30px 0;
+      }
+
+      ul {
+          list-style: none;
+          padding: 0;
+          margin: 0;
+      }
+
+      li {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          padding: 10px 20px;
+          background-color: #fff;
+          border-radius: 5px;
+          box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
+          margin-bottom: 20px;
+      }
+
+      li:hover {
+          box-shadow: 0 5px 10px rgba(0, 0, 0, 0.3);
+      }
+
+      form {
+          display: inline;
+      }
+
+      button {
+          padding: 8px 16px;
+          background-color: #333;
+          color: #fff;
+          border: none;
+          border-radius: 5px;
+          cursor: pointer;
+          transition: background-color 0.3s ease;
+      }
+
+      button:hover {
+          background-color: #555;
+      }
+
+      p {
+          text-align: center;
+          color: #888;
+          margin-top: 50px;
+      }
+  </style>
+</head>
+<body>
+    <h1>Search Results</h1>
+    <hr>
+    {% if users %}
+      <ul>
+        {% for user in users %}
+          <li>
+            {{ user.username }}
+            {% if user != current_user %}
+              <form action="{{ url_for('add_friend', user_id=user.id) }}" method="post" style="display: inline;">
+                <button type="submit">Add Friend</button>
+              </form>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>No users found.</p>
+    {% endif %}
+</body>
+</html>
