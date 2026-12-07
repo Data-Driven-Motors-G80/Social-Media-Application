@@ -78,3 +78,7 @@ Python, Flask, SQLAlchemy, SQLite, Flask-Login, Flask-WTF, Flask-Bcrypt, Flask-A
 ## Known limitations
 
 This is a learning project, so it is not production ready: it uses SQLite and Flask's built-in server, has no rate limiting on login, and stores uploads on the local disk.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
