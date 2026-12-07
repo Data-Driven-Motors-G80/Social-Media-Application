@@ -1,4 +1,5 @@
-from flask import Flask, render_template, url_for, redirect, request, flash
+from flask import Flask, render_template, url_for, redirect, request, flash, abort
+from werkzeug.utils import secure_filename
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
 from flask_login import (
@@ -15,22 +16,77 @@ from wtforms.validators import InputRequired, Length, ValidationError
 from flask_bcrypt import Bcrypt
 from datetime import datetime
 import os
-from flask_admin import Admin
+import secrets
+import uuid
+from flask_admin import Admin, AdminIndexView
 from flask_admin.contrib.sqla import ModelView
 
 app = Flask(__name__)
 
-app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///database.db"
-app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-key-change-me")
-app.config["UPLOAD_FOLDER"] = "static/uploads"
+app.config["SQLALCHEMY_DATABASE_URI"] = os.environ.get(
+    "DATABASE_URL", "sqlite:///database.db"
+)
+
+# The session signing key must be secret. Set SECRET_KEY in the environment for a
+# stable key; otherwise a random one is generated at startup, which keeps the app
+# safe but signs everyone out whenever it restarts.
+_secret_key = os.environ.get("SECRET_KEY")
+if not _secret_key:
+    _secret_key = secrets.token_hex(32)
+    print("WARNING: SECRET_KEY is not set; using a random key for this run.")
+app.config["SECRET_KEY"] = _secret_key
+
+app.config["UPLOAD_FOLDER"] = os.path.join(app.root_path, "static", "images")
 app.config["ALLOWED_EXTENSIONS"] = {"jpg", "jpeg", "png", "gif"}
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # reject uploads over 5 MB
 app.config['FLASK_ADMIN_SWATCH'] = 'cerulean'
+
+# Usernames allowed to open /admin, from a comma-separated environment variable.
+# If it is empty, nobody can use the admin panel.
+ADMIN_USERNAMES = {
+    name.strip()
+    for name in os.environ.get("ADMIN_USERNAMES", "").split(",")
+    if name.strip()
+}
 
 db = SQLAlchemy(app)
 bcrypt = Bcrypt(app)
 migrate = Migrate(app, db)
 
-admin = Admin(app, name='Admin', template_mode='bootstrap3')
+
+def is_admin(user):
+    return user.is_authenticated and user.username in ADMIN_USERNAMES
+
+
+class AdminOnlyMixin:
+    """Only logged-in users listed in ADMIN_USERNAMES may use the admin views."""
+
+    def is_accessible(self):
+        return is_admin(current_user)
+
+    def inaccessible_callback(self, name, **kwargs):
+        if not current_user.is_authenticated:
+            return redirect(url_for("login"))
+        abort(403)
+
+
+class SecureAdminIndexView(AdminOnlyMixin, AdminIndexView):
+    pass
+
+
+class SecureModelView(AdminOnlyMixin, ModelView):
+    pass
+
+
+class UserAdminView(SecureModelView):
+    # Never show or edit password hashes in the admin panel.
+    column_exclude_list = ["password"]
+    form_excluded_columns = ["password"]
+
+
+admin = Admin(
+    app, name='Admin', template_mode='bootstrap3', index_view=SecureAdminIndexView()
+)
 
 login_manager = LoginManager()
 login_manager.init_app(app)
@@ -180,17 +236,32 @@ class Posts(db.Model):
 
 
 @app.route("/create_post", methods=["GET", "POST"])
+@login_required
 def create_post():
     form = PostForm()
     if form.validate_on_submit():
-        # save image file to static/images directory and get image file path
         image_file = request.files["image"]
-        image_file.save(f"static/images/{image_file.filename}")
-        image_path = f"/static/images/{image_file.filename}"
+
+        # Never trust the client's file name: keep only a vetted extension and
+        # store the file under a random name, so uploads cannot overwrite other
+        # files or escape the upload folder.
+        original = secure_filename(image_file.filename or "")
+        extension = original.rsplit(".", 1)[-1].lower() if "." in original else ""
+        if extension not in app.config["ALLOWED_EXTENSIONS"]:
+            return render_template(
+                "create_post.html",
+                form=form,
+                error="Please upload a JPG, PNG or GIF image.",
+            ), 400
+
+        stored_name = f"{uuid.uuid4().hex}.{extension}"
+        os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
+        image_file.save(os.path.join(app.config["UPLOAD_FOLDER"], stored_name))
+        image_path = f"/static/images/{stored_name}"
 
         # create a new post object
         post = Posts(
-            by=current_user.username,  # replace with the actual user's name or ID
+            by=current_user.username,
             image=image_path,
             desc=form.desc.data,
             date=datetime.now(),
@@ -271,7 +342,10 @@ def friends():
 @app.route("/delete_post/<int:post_id>", methods=["POST"])
 @login_required
 def delete_post(post_id):
-    post = Posts.query.filter_by(id=post_id).first()
+    post = Posts.query.get_or_404(post_id)
+    # Only the author (or an admin) may delete a post.
+    if post.by != current_user.username and not is_admin(current_user):
+        abort(403)
     db.session.delete(post)
     db.session.commit()
     return redirect(url_for("posts"))
@@ -286,6 +360,7 @@ class Message(db.Model):
 
 
 @app.route("/compose", methods=["GET", "POST"])
+@login_required
 def compose_message():
     if request.method == "POST":
         recipient = request.form["recipient"]
@@ -337,12 +412,14 @@ def delete_friend(friend_id):
         flash('You have removed {} from your friends list.'.format(friend.username), 'success')
     return redirect(url_for('friends'))
 
-admin.add_view(ModelView(User, db.session))
-admin.add_view(ModelView(Message, db.session))
-admin.add_view(ModelView(Posts, db.session))
+admin.add_view(UserAdminView(User, db.session))
+admin.add_view(SecureModelView(Message, db.session))
+admin.add_view(SecureModelView(Posts, db.session))
 
 
 if __name__ == "__main__":
     with app.app_context():
         db.create_all()
-    app.run(debug=True)
+    # Flask's debugger allows remote code execution, so it is opt-in:
+    # run with FLASK_DEBUG=1 for local development only.
+    app.run(debug=os.environ.get("FLASK_DEBUG") == "1")
